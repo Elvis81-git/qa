@@ -153,6 +153,31 @@ let myRoomId = '';
 let currentPlayers = [];
 let hasBuzzed = false;
 let currentGameMode = 'buzzer';
+let currentMcqScoring = 'all_correct';
+
+// 持久化的客戶端 ID，用於手機鎖屏或重新整理時保留原分數
+function getOrCreateClientId() {
+  try {
+    let cid = localStorage.getItem('qa_client_id');
+    if (!cid) {
+      cid = 'cli_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+      localStorage.setItem('qa_client_id', cid);
+    }
+    return cid;
+  } catch (e) {
+    return 'cli_' + Math.random().toString(36).slice(2, 10);
+  }
+}
+const myClientId = getOrCreateClientId();
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 // 隱藏所有畫面，顯示指定畫面
 function showScreen(screen) {
@@ -180,6 +205,11 @@ gameModeRadios.forEach(radio => {
 // --- 房主邏輯 ---
 const createRoomBtn = document.getElementById('create-room-btn');
 const hostRoomIdText = document.getElementById('host-room-id');
+const hostQrImg = document.getElementById('host-qr-img');
+const copyJoinLinkBtn = document.getElementById('copy-join-link-btn');
+const hostQuestionInput = document.getElementById('host-question-input');
+const hostExplanationInput = document.getElementById('host-explanation-input');
+const revealExplanationBtn = document.getElementById('reveal-explanation-btn');
 const playersList = document.getElementById('players-list');
 const connectedCountText = document.getElementById('connected-count');
 const playersEmptyState = document.getElementById('players-empty-state');
@@ -206,6 +236,26 @@ socket.on('room-created', ({ roomId }) => {
   isHost = true;
   myRoomId = roomId;
   hostRoomIdText.textContent = roomId;
+
+  // 產生一鍵掃碼加入 QR Code 與連結
+  const joinUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomId)}`;
+  if (hostQrImg) {
+    hostQrImg.style.display = 'block';
+    hostQrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&margin=8&data=${encodeURIComponent(joinUrl)}`;
+  }
+  if (copyJoinLinkBtn) {
+    copyJoinLinkBtn.onclick = () => {
+      playSound('click');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(joinUrl).then(() => {
+          copyJoinLinkBtn.textContent = '✅ 已複製加入連結！';
+          setTimeout(() => { copyJoinLinkBtn.textContent = '📋 複製加入連結（免打房號）'; }, 2000);
+        }).catch(() => prompt('請複製以下連結分享給學生：', joinUrl));
+      } else {
+        prompt('請複製以下連結分享給學生：', joinUrl);
+      }
+    };
+  }
   
   // 更新狀態與按鈕
   gameStatusBadge.textContent = '等待玩家連線';
@@ -230,13 +280,15 @@ socket.on('players-updated', (players) => {
     resetScoresBtn.setAttribute('disabled', 'true');
   }
 
-  // 渲染玩家列表卡片
+  // 渲染玩家列表卡片（依分數排序，並標示離線保留狀態）
   playersList.innerHTML = '';
-  players.forEach(player => {
+  const sortedPlayers = [...players].sort((a, b) => (b.score || 0) - (a.score || 0));
+  sortedPlayers.forEach(player => {
     const li = document.createElement('li');
+    if (player.connected === false) li.classList.add('player-offline');
     
     const nameSpan = document.createElement('span');
-    nameSpan.textContent = player.name;
+    nameSpan.textContent = player.connected === false ? `${player.name} (暫離)` : player.name;
     li.appendChild(nameSpan);
 
     const scoreSpan = document.createElement('span');
@@ -259,20 +311,48 @@ socket.on('players-updated', (players) => {
 // 房主：開始搶答倒數
 startGameBtn.addEventListener('click', () => {
   playSound('click');
-  startGameBtn.setAttribute('disabled', 'true');
   
   // 獲取當前選擇的遊戲模式
   const selectedModeEl = document.querySelector('input[name="game-mode"]:checked');
   const mode = selectedModeEl ? selectedModeEl.value : 'buzzer';
   
   let correctAnswer = [];
+  let mcqScoring = 'all_correct';
+  const optionTexts = {
+    A: (document.getElementById('mcq-text-A')?.value || '').trim(),
+    B: (document.getElementById('mcq-text-B')?.value || '').trim(),
+    C: (document.getElementById('mcq-text-C')?.value || '').trim(),
+    D: (document.getElementById('mcq-text-D')?.value || '').trim()
+  };
+
   if (mode === 'mcq') {
     const checkedBoxes = document.querySelectorAll('#mcq-answer-setup input[type="checkbox"]:checked');
     correctAnswer = Array.from(checkedBoxes).map(cb => cb.value);
+    if (correctAnswer.length === 0) {
+      alert('多選題模式請先勾選至少一個正確答案 (A/B/C/D)！');
+      return;
+    }
+    const scoringEl = document.querySelector('input[name="mcq-scoring"]:checked');
+    mcqScoring = scoringEl ? scoringEl.value : 'all_correct';
   }
+
+  startGameBtn.setAttribute('disabled', 'true');
+  if (revealExplanationBtn) revealExplanationBtn.removeAttribute('disabled');
+
+  const questionText = hostQuestionInput ? hostQuestionInput.value.trim() : '';
+  const explanation = hostExplanationInput ? hostExplanationInput.value.trim() : '';
   
-  socket.emit('start-game', { mode, correctAnswer });
+  socket.emit('start-game', { mode, correctAnswer, mcqScoring, questionText, optionTexts, explanation });
 });
+
+// 房主：一鍵公布正解與解析到學生畫面
+if (revealExplanationBtn) {
+  revealExplanationBtn.addEventListener('click', () => {
+    playSound('click');
+    const explanation = hostExplanationInput ? hostExplanationInput.value.trim() : '';
+    socket.emit('reveal-explanation', { explanation });
+  });
+}
 
 // 房主：重設搶答
 resetGameBtn.addEventListener('click', () => {
@@ -316,6 +396,10 @@ const playerResultCard = document.getElementById('player-result-card');
 const playerResultIcon = document.getElementById('player-result-icon');
 const playerResultTitle = document.getElementById('player-result-title');
 const playerResultDetail = document.getElementById('player-result-detail');
+const playerQuestionBox = document.getElementById('player-question-box');
+const playerExplanationCard = document.getElementById('player-explanation-card');
+const playerExplanationAnswer = document.getElementById('player-explanation-answer');
+const playerExplanationText = document.getElementById('player-explanation-text');
 
 // 玩家 MCQ 答案按鈕事件與手寫作答按鈕
 const playerWrittenInput = document.getElementById('player-written-input');
@@ -380,16 +464,71 @@ joinRoomForm.addEventListener('submit', (e) => {
   myRoomId = roomIdInput.value.trim();
 
   if (myName && myRoomId) {
-    socket.emit('join-room', { roomId: myRoomId, name: myName });
+    try {
+      localStorage.setItem('qa_player_name', myName);
+      sessionStorage.setItem('qa_active_room', myRoomId);
+    } catch (err) {}
+    socket.emit('join-room', { roomId: myRoomId, name: myName, clientId: myClientId });
   }
 });
 
-socket.on('join-success', ({ roomId, name }) => {
-  playerScreenName.textContent = name;
+socket.on('join-success', ({ roomId, name, score, reconnected, questionText, optionTexts }) => {
+  myName = name;
+  myRoomId = roomId;
+  playerScreenName.textContent = `${name} (${score || 0} 分)`;
   playerScreenRoom.textContent = roomId;
   resetBuzzerUI();
+  renderPlayerQuestion(questionText, optionTexts);
+  if (reconnected) {
+    buzzerStatusText.textContent = `🔄 已自動重連並保留您的分數（${score || 0} 分）！`;
+    buzzerStatusText.style.color = 'var(--success-green)';
+  }
   showScreen(screenPlayer);
 });
+
+// Socket 自動重連機制（手機鎖屏喚醒後自動歸隊，分數不遺失）
+socket.on('connect', () => {
+  if (!isHost && myName && myRoomId && screenPlayer.classList.contains('active')) {
+    socket.emit('join-room', { roomId: myRoomId, name: myName, clientId: myClientId });
+  }
+});
+
+// 解析網址 ?room=XXXX 自動帶入房號與切換到玩家分頁
+(function initFromQueryParams() {
+  try {
+    const savedName = localStorage.getItem('qa_player_name');
+    if (savedName && playerNameInput && !playerNameInput.value) {
+      playerNameInput.value = savedName;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const qRoom = (params.get('room') || '').trim();
+    if (/^\d{4}$/.test(qRoom)) {
+      tabPlayerBtn.click();
+      roomIdInput.value = qRoom;
+      playerNameInput.focus();
+    }
+  } catch (e) {}
+})();
+
+function renderPlayerQuestion(questionText, optionTexts) {
+  if (playerQuestionBox) {
+    if (questionText) {
+      playerQuestionBox.textContent = `📌 題目：${questionText}`;
+      playerQuestionBox.classList.remove('hidden');
+    } else {
+      playerQuestionBox.classList.add('hidden');
+    }
+  }
+  if (optionTexts) {
+    mcqOptBtns.forEach(btn => {
+      const opt = btn.getAttribute('data-option');
+      const label = optionTexts[opt];
+      btn.innerHTML = label
+        ? `<span class="opt-letter">${opt}</span><span class="opt-subtext">${escapeHtml(label)}</span>`
+        : opt;
+    });
+  }
+}
 
 socket.on('join-error', (errorMsg) => {
   playSound('error');
@@ -440,6 +579,7 @@ function resetBuzzerUI() {
   buzzerStatusText.textContent = '等待房主開始...';
   buzzerStatusText.style.color = 'var(--text-secondary)';
   playerResultCard.classList.add('hidden');
+  if (playerExplanationCard) playerExplanationCard.classList.add('hidden');
 }
 
 // --- 同步倒數邏輯 (雙端共用) ---
@@ -447,8 +587,15 @@ const countdownOverlay = document.getElementById('countdown-overlay');
 const countdownNumber = document.getElementById('countdown-number');
 const countdownProgressBar = document.getElementById('countdown-progress-bar');
 
-socket.on('game-starting', ({ serverTime, countdownMs, mode }) => {
+socket.on('game-starting', ({ serverTime, countdownMs, mode, mcqScoring, questionText, optionTexts }) => {
   currentGameMode = mode || 'buzzer';
+  currentMcqScoring = mcqScoring || 'all_correct';
+  hasBuzzed = false;
+  if (playerExplanationCard) playerExplanationCard.classList.add('hidden');
+  if (playerResultCard) playerResultCard.classList.add('hidden');
+  if (!isHost) {
+    renderPlayerQuestion(questionText, optionTexts);
+  }
   
   // 開啟倒數覆蓋層
   countdownOverlay.classList.add('active');
@@ -575,11 +722,11 @@ socket.on('buzz-updated', (buzzes) => {
     if (currentGameMode === 'buzzer') {
       winnerTimeText.textContent = `反應時間: ${(winner.elapsed / 1000).toFixed(3)} 秒`;
     } else if (currentGameMode === 'written') {
-      winnerTimeText.innerHTML = `答案: <span class="answer-highlight">"${winner.answer}"</span><br>反應時間: ${(winner.elapsed / 1000).toFixed(3)} 秒`;
+      winnerTimeText.innerHTML = `答案: <span class="answer-highlight">"${escapeHtml(winner.answer)}"</span><br>反應時間: ${(winner.elapsed / 1000).toFixed(3)} 秒`;
     } else if (currentGameMode === 'mcq') {
       const checkIcon = winner.isCorrect ? '✅ 正確' : '❌ 錯誤';
       const colorClass = winner.isCorrect ? 'text-success' : 'text-danger';
-      const selectedStr = Array.isArray(winner.answer) ? winner.answer.join(', ') : '無';
+      const selectedStr = Array.isArray(winner.answer) ? escapeHtml(winner.answer.join(', ')) : '無';
       winnerTimeText.innerHTML = `已選: <span class="answer-highlight">${selectedStr}</span> (<span class="${colorClass}">${checkIcon}</span>)<br>反應時間: ${(winner.elapsed / 1000).toFixed(3)} 秒`;
     }
     
@@ -611,10 +758,10 @@ socket.on('buzz-updated', (buzzes) => {
       
       let extraInfo = '';
       if (currentGameMode === 'written') {
-        extraInfo = `<span class="runner-answer">"${buzz.answer}"</span>`;
+        extraInfo = `<span class="runner-answer">"${escapeHtml(buzz.answer)}"</span>`;
       } else if (currentGameMode === 'mcq') {
         const checkIcon = buzz.isCorrect ? '✅' : '❌';
-        const selectedStr = Array.isArray(buzz.answer) ? buzz.answer.join(', ') : '無';
+        const selectedStr = Array.isArray(buzz.answer) ? escapeHtml(buzz.answer.join(', ')) : '無';
         extraInfo = `<span class="runner-answer">${selectedStr} (${checkIcon})</span>`;
       }
 
@@ -688,15 +835,21 @@ socket.on('buzz-updated', (buzzes) => {
 
         if (myRecord.isCorrect) {
           const firstCorrectIndex = buzzes.findIndex(b => b.isCorrect === true);
-          const isFirstCorrect = (buzzes[firstCorrectIndex].id === socket.id);
+          const isFirstCorrect = (firstCorrectIndex !== -1 && buzzes[firstCorrectIndex].id === socket.id);
+          const pts = myRecord.pointsEarned || 0;
 
           playerResultIcon.textContent = '🎉';
           playerResultTitle.style.color = 'var(--success-green)';
 
           if (isFirstCorrect) {
-            playerResultTitle.textContent = '答對了！(最快答對 👑)';
-            playerResultDetail.textContent = `您的選擇是: [${selectedStr}]。恭喜您成為最快答對的玩家，加 1 分！`;
-            buzzerStatusText.textContent = '最快答對！已為您加分！';
+            playerResultTitle.textContent = `答對了！(最快答對 👑 +${pts || 1} 分)`;
+            playerResultDetail.textContent = `您的選擇是: [${selectedStr}]。恭喜您成為最快答對的玩家！`;
+            buzzerStatusText.textContent = `最快答對！+${pts || 1} 分！`;
+            buzzerStatusText.style.color = 'var(--success-green)';
+          } else if (currentMcqScoring === 'all_correct') {
+            playerResultTitle.textContent = `答對了！(+${pts || 1} 分)`;
+            playerResultDetail.textContent = `您的選擇是: [${selectedStr}]。恭喜答對獲得 1 分，穩紮穩打最棒！`;
+            buzzerStatusText.textContent = `答對了！+${pts || 1} 分！`;
             buzzerStatusText.style.color = 'var(--success-green)';
           } else {
             playerResultTitle.textContent = '答對了！';
@@ -717,6 +870,22 @@ socket.on('buzz-updated', (buzzes) => {
   }
 });
 
+// --- 老師公布正解與解析 ---
+socket.on('explanation-revealed', ({ correctAnswer, explanation }) => {
+  playSound('correct');
+  if (!isHost && playerExplanationCard) {
+    const ansStr = Array.isArray(correctAnswer) && correctAnswer.length > 0
+      ? `正確選項：${correctAnswer.join('、')}`
+      : '本題重點解析';
+    if (playerExplanationAnswer) playerExplanationAnswer.textContent = ansStr;
+    if (playerExplanationText) playerExplanationText.textContent = explanation || '';
+    playerExplanationCard.classList.remove('hidden');
+  } else if (isHost) {
+    gameStatusBadge.textContent = '已公布解析';
+    gameStatusBadge.className = 'badge active';
+  }
+});
+
 // --- 重設遊戲狀態 ---
 socket.on('game-reset', () => {
   if (isHost) {
@@ -725,6 +894,7 @@ socket.on('game-reset', () => {
     
     startGameBtn.removeAttribute('disabled');
     resetGameBtn.setAttribute('disabled', 'true');
+    if (revealExplanationBtn) revealExplanationBtn.setAttribute('disabled', 'true');
     
     // 重設模式控制項
     const buzzerRadio = document.querySelector('input[value="buzzer"]');

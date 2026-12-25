@@ -81,7 +81,11 @@
             <div class="room-code-header">
               <span class="info-label">房間號碼</span>
               <div class="room-code-display" id="host-room-id">----</div>
-              <p class="copy-hint">請將此號碼分享給您的玩家</p>
+              <div class="qr-join-box">
+                <img id="host-qr-img" class="host-qr-img" alt="掃碼加入房間 QR Code" onerror="this.style.display='none'">
+                <button type="button" id="copy-join-link-btn" class="secondary-btn copy-link-btn">📋 複製加入連結（免打房號）</button>
+              </div>
+              <p class="copy-hint">學生掃描 QR Code 或輸入上方 4 位數代碼即可加入（手機鎖屏斷線會自動保留分數）</p>
             </div>
 
             <div class="players-list-section">
@@ -122,6 +126,14 @@
                 </label>
               </div>
 
+              <!-- 選填題目與課堂解析區（讓學生手機同步看到題幹與講解） -->
+              <div class="question-compose-box">
+                <label class="compose-label" for="host-question-input">📝 題目文字（選填，留空則老師口頭唸題）</label>
+                <input type="text" id="host-question-input" class="compose-input" placeholder="例如：下列哪一層負責 IP 路由？" maxlength="200">
+                <label class="compose-label" for="host-explanation-input">💡 答案解析（選填，可一鍵推送到全班手機）</label>
+                <input type="text" id="host-explanation-input" class="compose-input" placeholder="例如：網路層 (Layer 3) 負責 IP 位址與路由決定。" maxlength="300">
+              </div>
+
               <!-- MCQ 正確答案勾選區 -->
               <div id="mcq-answer-setup" class="mcq-answer-setup hidden">
                 <h5>設定正確選項 (可複選)：</h5>
@@ -143,12 +155,27 @@
                     <span class="mcq-box">D</span>
                   </label>
                 </div>
+
+                <div class="mcq-option-texts">
+                  <input type="text" id="mcq-text-A" class="compose-input" placeholder="選項 A 內容（選填）" maxlength="60">
+                  <input type="text" id="mcq-text-B" class="compose-input" placeholder="選項 B 內容（選填）" maxlength="60">
+                  <input type="text" id="mcq-text-C" class="compose-input" placeholder="選項 C 內容（選填）" maxlength="60">
+                  <input type="text" id="mcq-text-D" class="compose-input" placeholder="選項 D 內容（選填）" maxlength="60">
+                </div>
+
+                <div class="mcq-scoring-toggle">
+                  <label><input type="radio" name="mcq-scoring" value="all_correct" checked> 🏫 教學加分（答對皆 +1，最快 +2）</label>
+                  <label><input type="radio" name="mcq-scoring" value="first_only"> ⚡ 極速搶答（僅最快答對 1 人 +1）</label>
+                </div>
               </div>
             </div>
 
             <div class="host-controls">
               <button id="start-game-btn" class="primary-btn success-btn btn-glow" disabled>
                 <span class="btn-text">開始搶答 (倒數3秒)</span>
+              </button>
+              <button id="reveal-explanation-btn" class="secondary-btn reveal-btn" disabled>
+                <span class="btn-text">📢 公布正解與解析給全班</span>
               </button>
               <div class="host-sub-controls">
                 <button id="reset-game-btn" class="secondary-btn" disabled>
@@ -212,6 +239,9 @@
           <!-- 搶答狀態指示器 -->
           <div class="buzzer-status" id="buzzer-status-text">等待房主開始...</div>
 
+          <!-- 題目顯示框（房主有輸入題目時自動顯示） -->
+          <div id="player-question-box" class="player-question-box hidden"></div>
+
           <!-- 1. 搶答按鈕面板 -->
           <div id="player-buzzer-panel" class="player-mode-panel">
             <div class="buzzer-container">
@@ -257,6 +287,13 @@
             <div class="result-status-icon" id="player-result-icon">🎉</div>
             <h3 id="player-result-title">搶答成功！</h3>
             <p id="player-result-detail">您是第 1 個按下的，反應時間 0.25 秒！</p>
+          </div>
+
+          <!-- 老師公布的正解與解析卡片 -->
+          <div id="player-explanation-card" class="player-explanation-card hidden">
+            <div class="exp-title">💡 老師公布正解與解析</div>
+            <div id="player-explanation-answer" class="exp-answer"></div>
+            <p id="player-explanation-text" class="exp-text"></p>
           </div>
         </div>
       </section>
